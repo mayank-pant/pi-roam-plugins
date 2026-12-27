@@ -1,0 +1,55 @@
+{
+	"name": "@mayank-pant/pi-roam-acp",
+	"version": "0.5.1",
+	"description": "Claude Code, Codex and Antigravity in Pi Roam's own chat, over the Agent Client Protocol.",
+	"keywords": [
+		"acp",
+		"pi",
+		"pi-roam",
+		"pi-roam-plugin"
+	],
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/mayank-pant/pi-roam-plugins.git",
+		"directory": "plugins/acp"
+	},
+	"type": "module",
+	"exports": {
+		"./contract": "./contract.ts"
+	},
+	"files": [
+		"*.ts",
+		"*.tsx",
+		"*.css",
+		"acp/**",
+		"provider/**",
+		"legacy/**",
+		"ui/**",
+		"i18n/**",
+		"plugin.json",
+		"README.md",
+		"CHANGELOG.md",
+		"LICENSE"
+	],
+	"scripts": {
+		"format": "biome check --write .",
+		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
+		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=60000 test/contract-stability.test.ts test/acp/*.test.ts test/provider/*.test.ts test/legacy/agent-run.test.ts test/legacy/transcript-groups.test.ts test/legacy/store.test.ts",
+		"test:server": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=60000 test/legacy/server.test.ts",
+		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"test/page/*.test.tsx\""
+	},
+	"dependencies": {
+		"@agentclientprotocol/sdk": "2.15.0",
+		"zod": "4.6.7"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.10.0"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-roam": "1.11.0"
+	},
+	"engines": {
+		"node": ">=26.15.1"
+	}
+}
