@@ -3,7 +3,6 @@ import {
 	type ContentBlock,
 	client,
 	methods,
-	type NewSessionRequest,
 	ndJsonStream,
 	type PermissionOption,
 	type RequestPermissionRequest,
@@ -15,7 +14,35 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 import { ALLOW_ALL, NEVER_ASK } from "../provider/contract.ts";
 import { changesOf, detailOf, optionsOf, textOf, toolOf, wordsOf } from "./protocol-parse.ts";
-import type { FileChange, Option, ToolKind } from "./types.ts";
+import type { AgentCommand, AuthMethod, FileChange, McpServerSpec, Option, SessionMode, ToolKind } from "./types.ts";
+
+/** The modes answer of a made, resumed or loaded session, as the ACP unstable schema shapes it. */
+type SessionModes = {
+	currentModeId?: string;
+	availableModes?: { id: string; name: string; description?: string }[];
+};
+
+/** The ACP shape of an MCP server entry, built from what a person configures. */
+function serverOf(spec: McpServerSpec): Record<string, unknown> {
+	if (spec.kind === "http")
+		return {
+			type: "http",
+			name: spec.name,
+			url: spec.url ?? "",
+			...(spec.headers === undefined || spec.headers.length === 0
+				? {}
+				: { headers: spec.headers.map(({ name, value }) => ({ name, value })) }),
+		};
+	return {
+		type: "stdio",
+		name: spec.name,
+		command: spec.command ?? "",
+		...(spec.args === undefined || spec.args.length === 0 ? {} : { args: [...spec.args] }),
+		...(spec.env === undefined || spec.env.length === 0
+			? {}
+			: { env: spec.env.map(({ name, value }) => ({ name, value })) }),
+	};
+}
 
 export type Pipe = {
 	readonly input: WritableStream<Uint8Array>;
@@ -108,6 +135,16 @@ export class AgentChat {
 	#turn: Promise<void> | undefined;
 	#costOffset = 0;
 	#freshCost = false;
+	#systemPromptAppend = false;
+	#modes: readonly SessionMode[] = [];
+	#modeId = "";
+	#capabilities: Record<string, unknown> | undefined;
+	#authMethods: readonly AuthMethod[] = [];
+	#commands: readonly AgentCommand[] = [];
+	#title = "";
+	readonly #mcpServers: readonly McpServerSpec[];
+	readonly #dirs: readonly string[];
+	readonly #systemPrompt: string | undefined;
 
 	told = 0;
 	readonly figures: Figures = { used: 0, size: 0, cost: 0 };
@@ -126,10 +163,16 @@ export class AgentChat {
 		readonly open: () => Promise<Pipe>;
 		readonly folder: string;
 		readonly resume?: string | undefined;
+		readonly mcpServers?: readonly McpServerSpec[] | undefined;
+		readonly dirs?: readonly string[] | undefined;
+		readonly systemPrompt?: string | undefined;
 	}) {
 		this.#open = at.open;
 		this.#folder = at.folder;
 		this.#resume = at.resume;
+		this.#mcpServers = at.mcpServers ?? [];
+		this.#dirs = at.dirs ?? [];
+		this.#systemPrompt = at.systemPrompt;
 	}
 
 	get working(): boolean {
@@ -138,6 +181,36 @@ export class AgentChat {
 
 	get options(): readonly Option[] {
 		return this.#options;
+	}
+
+	/** The agent's advertised capabilities, as raw initialize answered them. */
+	get capabilities(): Readonly<Record<string, unknown>> {
+		return this.#capabilities ?? {};
+	}
+
+	/** The session modes the agent offers (`modes.availableModes`). */
+	get modes(): readonly SessionMode[] {
+		return this.#modes;
+	}
+
+	/** The mode the session is in, by its own id. */
+	get mode(): string {
+		return this.#modeId;
+	}
+
+	/** The auth methods the agent offers, from initialize. */
+	get authMethods(): readonly AuthMethod[] {
+		return this.#authMethods;
+	}
+
+	/** The commands the agent offered so far (`available_commands_update`). */
+	get commands(): readonly AgentCommand[] {
+		return this.#commands;
+	}
+
+	/** The session's title, as the agent last set it (`session_info_update`). */
+	get title(): string {
+		return this.#title;
 	}
 
 	async start(): Promise<boolean> {
@@ -149,15 +222,68 @@ export class AgentChat {
 		await this.#set("model", model);
 		if (effort !== undefined) await this.#set("effort", effort);
 		if (mode === ALLOW_ALL) {
-			const own = optionOf(this.#options, "mode")?.choices.find(({ value }) => NEVER_ASK.includes(value));
-			if (own !== undefined) await this.#set("mode", own.value);
-		} else if (mode !== "") await this.#set("mode", mode);
+			const own =
+				this.#modes.find(({ id }) => NEVER_ASK.includes(id))?.id ??
+				optionOf(this.#options, "mode")?.choices.find(({ value }) => NEVER_ASK.includes(value))?.value ??
+				this.#modes.find(({ id }) => id === "auto")?.id;
+			if (own !== undefined) await this.#setMode(own);
+		} else if (mode !== "") await this.#setMode(mode);
+	}
+
+	/** Sets the session's mode by its own id (`session/set_mode`), falling back to its config option. */
+	async #setMode(modeId: string): Promise<void> {
+		const connection = await this.#connect();
+		if (this.#modes.some(({ id }) => id === modeId) && this.#modeId !== modeId) {
+			try {
+				await connection.agent.request(methods.agent.session.setMode, {
+					sessionId: this.session,
+					modeId,
+				});
+				this.#modeId = modeId;
+				return;
+			} catch {
+				/* fall back to the config option below. */
+			}
+		}
+		await this.#set("mode", modeId);
+	}
+
+	/** Lists the agent's saved sessions, when it can (`session/list`). */
+	async listSessions(): Promise<readonly { sessionId: string; title?: string; cwd?: string }[]> {
+		const connection = await this.#connect();
+		const { sessions } = (await connection.agent.request(methods.agent.session.list, {})) as {
+			sessions: readonly { sessionId: string; title?: string | null; cwd?: string }[];
+		};
+		return sessions.map(({ sessionId, title, cwd }) => ({
+			sessionId,
+			title: title ?? undefined,
+			cwd,
+		}));
+	}
+
+	/** Forks a session into a new one (`session/fork`), when the agent can. */
+	async forkSession(sessionId: string): Promise<string> {
+		const connection = await this.#connect();
+		const { sessionId: forked } = (await connection.agent.request(methods.agent.session.fork, {
+			sessionId,
+		})) as { sessionId: string };
+		return forked;
+	}
+
+	/** Closes the session, cancelling any work on it (`session/close`). */
+	async closeSession(): Promise<void> {
+		const connection = await this.#connect();
+		await connection.agent.request(methods.agent.session.close, { sessionId: this.session });
 	}
 
 	prompt(content: readonly ContentBlock[]): void {
 		const connection = this.#connection;
-		if (connection === undefined || this.#turn !== undefined) throw new Error("The agent is not ready.");
+		if (connection === undefined) throw new Error("The agent is not ready.");
 		const prompt = this.#images ? [...content] : content.filter(({ type }) => type !== "image");
+		if (this.#turn !== undefined) {
+			this.#steer(prompt);
+			return;
+		}
 		this.last = undefined;
 		this.#turn = (async () => {
 			let error: string | undefined;
@@ -181,6 +307,19 @@ export class AgentChat {
 			this.#turn = undefined;
 			this.#tell({ kind: "end", error, aborted });
 		})();
+	}
+
+	/** Sends a prompt while the agent's turn runs, steering that turn; if the agent refuses, it waits for
+	 * the turn's end instead. */
+	#steer(prompt: readonly ContentBlock[]): void {
+		const connection = this.#connection;
+		if (connection === undefined) {
+			this.waiting.push(...prompt);
+			return;
+		}
+		connection.agent.request(methods.agent.session.prompt, { sessionId: this.session, prompt }).catch(() => {
+			this.waiting.push(...prompt);
+		});
 	}
 
 	async next(ms?: number): Promise<TurnEvent | undefined> {
@@ -266,22 +405,42 @@ export class AgentChat {
 			.connect(ndJsonStream(pipe.input, pipe.output));
 		void pipe.ended.catch(() => {}).then(() => connection.close());
 		const { agent } = connection;
-		const { agentCapabilities } = await agent.request(methods.agent.initialize, {
+		const answered = await agent.request(methods.agent.initialize, {
 			protocolVersion: 1,
 			clientInfo: { name: "pi-roam-acp", version: "0.3.0" },
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
 		});
+		const { agentCapabilities } = answered;
+		this.#capabilities = (agentCapabilities ?? {}) as unknown as Record<string, unknown>;
+		this.#authMethods = (answered.authMethods ?? []).map(({ id, name, description }) => ({
+			id,
+			name,
+			description: description ?? undefined,
+		}));
+		const meta = (agentCapabilities?._meta ?? {}) as unknown as Record<string, unknown>;
+		const extension = (meta.antigravity ?? null) as { systemPrompt?: { append?: boolean } } | null;
+		const sessionCaps = (agentCapabilities?.sessionCapabilities ?? null) as Record<string, unknown> | null;
+		this.#systemPromptAppend = sessionCaps?.systemPrompt != null || extension?.systemPrompt?.append === true;
 		this.#images = agentCapabilities?.promptCapabilities?.image === true;
-		const at: NewSessionRequest = { cwd: this.#folder, mcpServers: [] };
+		const at = {
+			cwd: this.#folder,
+			...(this.#mcpServers.length === 0 ? {} : { mcpServers: this.#mcpServers.map(serverOf) }),
+			...(this.#dirs.length === 0 ? {} : { additionalDirectories: [...this.#dirs] }),
+		};
 		let options: readonly SessionConfigOption[] | null | undefined;
 		const known = this.session === "" ? this.#resume : this.session;
 		if (known !== undefined && agentCapabilities?.sessionCapabilities?.resume != null) {
 			this.#replaying = true;
 			try {
-				({ configOptions: options } = await agent.request(methods.agent.session.resume, {
+				const resumed = (await agent.request(methods.agent.session.resume, {
 					...at,
 					sessionId: known,
-				}));
+				})) as {
+					configOptions: readonly SessionConfigOption[] | null | undefined;
+					modes?: SessionModes | null;
+				};
+				options = resumed.configOptions;
+				this.#learnModes(resumed);
 				this.session = known;
 				this.#resume = known;
 			} catch {
@@ -291,10 +450,25 @@ export class AgentChat {
 			}
 		} else this.session = "";
 		if (this.session === "") {
-			const made = await agent.request(methods.agent.session.new, at);
+			const made = (await agent.request(methods.agent.session.new, {
+				...at,
+				...(this.#systemPrompt === undefined || !this.#systemPromptAppend
+					? {}
+					: {
+							systemPrompt: {
+								mode: "append",
+								content: [{ type: "text", text: this.#systemPrompt }],
+							},
+						}),
+			})) as {
+				sessionId: string;
+				configOptions: readonly SessionConfigOption[] | null | undefined;
+				modes?: SessionModes | null;
+			};
 			this.session = made.sessionId;
 			this.heard = 0;
 			options = made.configOptions;
+			this.#learnModes(made);
 			this.#costOffset = 0;
 			this.#freshCost = false;
 			this.figures.cost = 0;
@@ -308,6 +482,16 @@ export class AgentChat {
 		return connection;
 	}
 
+	#learnModes(answered: { modes?: SessionModes | null } | null): void {
+		if (answered?.modes == null) return;
+		this.#modes = (answered.modes.availableModes ?? []).map(({ id, name, description }) => ({
+			id,
+			name,
+			description: description ?? undefined,
+		}));
+		if (typeof answered.modes.currentModeId === "string") this.#modeId = answered.modes.currentModeId;
+	}
+
 	#tell(event: TurnEvent): void {
 		this.#events.push(event);
 		this.#waiters.shift()?.();
@@ -316,6 +500,26 @@ export class AgentChat {
 	#update(update: SessionUpdate): void {
 		if (this.#replaying) return;
 		switch (update.sessionUpdate) {
+			case "available_commands_update": {
+				const offered = (update as unknown as { availableCommands?: { name: string; description?: string }[] })
+					.availableCommands;
+				if (offered != null)
+					this.#commands = offered.map(({ name, description }) => ({
+						name,
+						description: description ?? undefined,
+					}));
+				return;
+			}
+			case "current_mode_update": {
+				const changed = (update as unknown as { currentModeId?: string }).currentModeId;
+				if (typeof changed === "string") this.#modeId = changed;
+				return;
+			}
+			case "session_info_update": {
+				const titled = (update as unknown as { title?: string | null }).title;
+				if (typeof titled === "string") this.#title = titled;
+				return;
+			}
 			case "agent_message_chunk":
 			case "agent_thought_chunk":
 				if (update.content.type === "text" && update.content.text !== "")

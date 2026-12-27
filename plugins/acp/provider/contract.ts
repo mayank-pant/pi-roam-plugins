@@ -14,7 +14,7 @@ import {
 	viewer,
 } from "@earendil-works/pi-roam/v1";
 import { ModelProvider, type ProviderTypeId } from "@earendil-works/pi-roam/v1/providers";
-import { AgentName, FileChange, ToolKind } from "../acp/types.ts";
+import { AgentFlags, AgentName, FileChange, McpServerSpec, Replay, ToolKind } from "../acp/types.ts";
 import { messages } from "../i18n/messages.ts";
 import { acpPlugin } from "../plugin.ts";
 
@@ -34,6 +34,15 @@ export const AgentSetup = obj({
 	modes: arr(Choice),
 	mode: str(),
 	askedAt: EpochMs,
+
+	/** MCP servers each new session connects the agent to. */
+	mcpServers: opt(arr(McpServerSpec)),
+	/** Extra workspace roots each new session gives the agent. */
+	dirs: opt(arr(str())),
+	/** Command-line flags the agent runs with (only agents without an adapter take them). */
+	flags: opt(AgentFlags),
+	/** What the chat provider replays or synthesizes into the agent's prompts. */
+	replay: opt(Replay),
 });
 export type AgentSetup = Static<typeof AgentSetup>;
 
@@ -61,7 +70,18 @@ export const ACP_API = "agent-client-protocol";
 export const providerTypeOf = (agent: AgentName) => `acp-${agent}` as ProviderTypeId;
 
 export const LAUNCH = "ACP_LAUNCH";
-export const Launch = obj({ thing: str(), argv: arr(str()), env: str(), mode: str() });
+export const Launch = obj({
+	thing: str(),
+	argv: arr(str()),
+	env: str(),
+	mode: str(),
+	/** MCP servers each new session connects the agent to. */
+	mcpServers: opt(arr(McpServerSpec)),
+	/** Extra workspace roots each new session gives the agent. */
+	dirs: opt(arr(str())),
+	/** What the chat provider replays or synthesizes into the agent's prompts. */
+	replay: opt(Replay),
+});
 
 export const STEP_TOOL = "coding_agent_step";
 export const StepArgs = obj({ step: str(), title: str(), kind: ToolKind });

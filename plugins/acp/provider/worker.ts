@@ -167,10 +167,23 @@ function provider(
 					return pipeOf(starter, env, launch);
 				};
 
+				// The harness's prompt rides the transcript's system messages.
+				const system = messages
+					.filter(({ role }) => role === "system")
+					.map((message) => (typeof message.content === "string" ? message.content : ""))
+					.join("\n\n")
+					.trim();
 				const mine = `${launch.thing}/`;
 				const known = messages.findLast((one) => one.role === "assistant" && one.responseId?.startsWith(mine));
 				const resume = known?.role === "assistant" ? known.responseId?.slice(mine.length) : undefined;
-				const chat = new AgentChat({ open, folder: at.folder, resume: place === undefined ? undefined : resume });
+				const chat = new AgentChat({
+					open,
+					folder: at.folder,
+					resume: place === undefined ? undefined : resume,
+					...(launch.mcpServers === undefined ? {} : { mcpServers: launch.mcpServers }),
+					...(launch.dirs === undefined ? {} : { dirs: launch.dirs }),
+					...(launch.replay?.systemPrompt === "off" || system === "" ? {} : { systemPrompt: system }),
+				});
 				if (resume !== undefined && known !== undefined) chat.heard = known.timestamp;
 				kept = { chat, folder: at.folder, idle: undefined };
 				if (conversation !== undefined) chats.set(key, kept);
@@ -213,6 +226,7 @@ function provider(
 					return stepKey;
 				},
 				plain: conversation === undefined,
+				replay: launch.replay,
 				learned: (size) => learn.get(launch.thing)?.(model.id, size),
 			};
 		});

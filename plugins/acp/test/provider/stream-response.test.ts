@@ -42,7 +42,10 @@ beforeEach(() => {
 afterEach(() => chat.close());
 
 const user = (content: string) => messages.push({ role: "user", content, timestamp: now++ });
-async function ask(signal?: AbortSignal): Promise<AssistantMessage> {
+async function ask(
+	signal?: AbortSignal,
+	replay?: { history?: "on" | "off"; interruption?: boolean; systemPrompt?: "append" | "off" },
+): Promise<AssistantMessage> {
 	const answer = await respond(model, async () => ({
 		chat,
 		name: "codex",
@@ -52,6 +55,7 @@ async function ask(signal?: AbortSignal): Promise<AssistantMessage> {
 		stepped: (step) => {
 			steps.set(step.id, step);
 		},
+		...(replay === undefined ? {} : { replay }),
 		learned: () => {},
 	})).result();
 	const kept = { ...answer, timestamp: now++ };
@@ -120,11 +124,11 @@ it("answers yes by itself in the mode that allows everything, also for an agent 
 	assert.equal((await ask()).stopReason, "stop");
 });
 
-it("gives the agent what was said while it worked once its turn is over", async () => {
+it("steers the running turn with what was said while it works", async () => {
 	user("work");
 	await run(await ask());
 	user("echo");
-	assert.deepEqual(textOf(await ask()), ["Done.\n\necho"]);
+	assert.deepEqual(textOf(await ask()), ["echoDone."]);
 });
 
 it("stops, and answers the next message after it", async () => {
@@ -170,6 +174,29 @@ it("tells a new agent what others said before, without who sent it", async () =>
 	assert.deepEqual(textOf(await ask()), [
 		"<conversation_so_far>\nPerson: hi\n\nAssistant: Hello from Pi\n</conversation_so_far>|go on",
 	]);
+});
+
+it("sends only what is new when replay history is off", async () => {
+	user('<sender kind="person" id="x" name="Ann"/>\n\nhi');
+	messages.push({
+		role: "assistant",
+		content: [{ type: "text", text: "Hello from Pi" }],
+		api: "other",
+		provider: "other",
+		model: "m",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: now++,
+	});
+	user("echo");
+	assert.deepEqual(textOf(await ask(undefined, { history: "off" })), ["echo"]);
 });
 
 it("goes on with its session after a restart, saying nothing twice", async () => {

@@ -23,7 +23,7 @@ import { AGENT_TITLES } from "../acp/agents.ts";
 import { AgentChat, optionOf } from "../acp/chat-client.ts";
 import { pipeTo } from "../acp/process-pipe.ts";
 import { programOf } from "../acp/programs.ts";
-import { AgentName } from "../acp/types.ts";
+import { type AgentFlags, AgentName } from "../acp/types.ts";
 import { acpPlugin } from "../plugin.ts";
 import {
 	ACP_API,
@@ -102,15 +102,28 @@ export function serveAgents(
 				authorize: async (_args, ctx) => {
 					const { setup } = await store.read({ thing }, ctx);
 					if (setup === undefined) throw invalid("args", "This coding agent is gone.");
-					const { file, args, env } = await said(programOf(setup.agent, runtime.value.dataDir));
-					const launch = { thing, argv: [file, ...args], env: JSON.stringify(env), mode: setup.mode };
+					const { file, args, env } = await said(programOf(setup.agent, runtime.value.dataDir, setup.flags));
+					const launch = {
+						thing,
+						argv: [file, ...args],
+						env: JSON.stringify(env),
+						mode: setup.mode,
+						...(setup.mcpServers === undefined || setup.mcpServers.length === 0
+							? {}
+							: { mcpServers: setup.mcpServers }),
+						...(setup.dirs === undefined || setup.dirs.length === 0 ? {} : { dirs: setup.dirs }),
+						...(setup.replay === undefined ? {} : { replay: setup.replay }),
+					};
 					return { auth: { apiKey: "none" }, env: { [LAUNCH]: JSON.stringify(launch) } };
 				},
 				refreshModels: async (_args, ctx) => {
 					await checkDevice(workspace, caller, ctx);
 					const { setup } = await store.read({ thing }, ctx);
 					if (setup === undefined) return null;
-					const fresh = await said(ask(setup.agent, runtime.value.dataDir));
+					if (epochNow() - setup.askedAt < ASKED_FRESH_MS)
+						// Asked not long ago: keep the agent from being spawned on every model refresh.
+						return null;
+					const fresh = await said(ask(setup.agent, runtime.value.dataDir, setup.flags));
 					const sizes = new Map(setup.models.map(({ value, size }) => [value, size]));
 					const models = fresh.models.map((model) => {
 						const size = sizes.get(model.value);
@@ -119,7 +132,21 @@ export function serveAgents(
 					const there = setup.mode === ALLOW_ALL || fresh.modes.some(({ value }) => value === setup.mode);
 
 					const mode = there ? setup.mode : fresh.mode;
-					await store.put({ thing, setup: { ...fresh, models, mode } }, ctx);
+					await store.put(
+						{
+							thing,
+							setup: {
+								...fresh,
+								models,
+								mode,
+								...(setup.mcpServers === undefined ? {} : { mcpServers: setup.mcpServers }),
+								...(setup.dirs === undefined ? {} : { dirs: setup.dirs }),
+								...(setup.flags === undefined ? {} : { flags: setup.flags }),
+								...(setup.replay === undefined ? {} : { replay: setup.replay }),
+							},
+						},
+						ctx,
+					);
 					return null;
 				},
 				setMode: async ({ mode }, ctx) => {
@@ -177,8 +204,11 @@ export function serveAgents(
 
 const ASK_TIMEOUT_MS = 30_000;
 
-async function ask(agent: AgentName, dataDir: string): Promise<AgentSetup> {
-	const { file, args, env } = await programOf(agent, dataDir);
+/** How long a setup stays fresh, so a model refresh does not spawn the agent again within it. */
+const ASKED_FRESH_MS = 24 * 60 * 60 * 1000;
+
+async function ask(agent: AgentName, dataDir: string, flags?: AgentFlags): Promise<AgentSetup> {
+	const { file, args, env } = await programOf(agent, dataDir, flags);
 	const folder = await mkdtemp(path.join(tmpdir(), "acp-ask-"));
 	const chat = new AgentChat({ folder, open: async () => pipeTo(file, args, { cwd: folder, env }) });
 	let timer: NodeJS.Timeout | undefined;
@@ -187,15 +217,20 @@ async function ask(agent: AgentName, dataDir: string): Promise<AgentSetup> {
 			timer = setTimeout(() => reject(new Error(`${AGENT_TITLES[agent]} did not respond in time.`)), ASK_TIMEOUT_MS);
 		});
 		await Promise.race([chat.start(), timeout]);
-		const choices = (wanted: "model" | "effort" | "mode") => optionOf(chat.options, wanted)?.choices ?? [];
+		const choices = (wanted: "model" | "effort") => optionOf(chat.options, wanted)?.choices ?? [];
 		const models = choices("model").map(({ value, name }) => ({ value, name }));
+		// ACP agents with the session-modes capability offer their modes apart from the config options.
+		const offered =
+			chat.modes.length > 0
+				? chat.modes.map(({ id, name }) => ({ value: id, name }))
+				: [...(optionOf(chat.options, "mode")?.choices ?? [])];
 		return {
 			agent,
 
 			models: models.length > 0 ? models : [{ value: "default", name: AGENT_TITLES[agent] }],
 			efforts: [...choices("effort")],
-			modes: [...choices("mode")],
-			mode: optionOf(chat.options, "mode")?.value ?? "",
+			modes: offered,
+			mode: chat.mode !== "" ? chat.mode : (optionOf(chat.options, "mode")?.value ?? ""),
 			askedAt: epochNow(),
 		};
 	} finally {

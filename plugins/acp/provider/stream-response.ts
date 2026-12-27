@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import type { AgentChat, Choice, Step, TurnEvent } from "../acp/chat-client.ts";
 import { endOf } from "../acp/long-text.ts";
+import type { Replay } from "../acp/types.ts";
 import { ALLOW_ALL, STEP_TOOL, type StepArgs } from "./contract.ts";
 
 export type Turn = {
@@ -22,6 +23,7 @@ export type Turn = {
 	readonly stepped: (step: Step) => string | undefined;
 
 	readonly plain?: boolean;
+	readonly replay?: Replay | undefined;
 	readonly learned: (size: number) => void;
 };
 
@@ -160,12 +162,13 @@ async function hand(turn: Turn): Promise<void> {
 	}
 	const fresh = messages.filter(({ timestamp }) => timestamp > chat.heard);
 	const said = fresh.filter(({ role }) => role === "user");
-	const content = goesOn ? said.flatMap(blocksOf) : saidOf(fresh, messages, idOf(turn));
+	const content = goesOn ? said.flatMap(blocksOf) : saidOf(fresh, messages, idOf(turn), turn.replay);
 	for (const { timestamp } of messages) {
 		if (timestamp > chat.heard) chat.heard = timestamp;
 	}
-	if (goesOn) chat.waiting.push(...content);
-	else chat.prompt(content);
+	// While the turn still runs a non-empty prompt steers it; an agent that refuses steering keeps it for
+	// the next turn. A toolResult with nothing new to say sends nothing.
+	if (content.length > 0) chat.prompt(content);
 }
 
 function isAnswered(messages: readonly Message[]): boolean {
@@ -173,37 +176,52 @@ function isAnswered(messages: readonly Message[]): boolean {
 	return last?.role === "toolResult" && last.toolName === STEP_TOOL;
 }
 
-function saidOf(fresh: readonly Message[], all: readonly Message[], own: string): ContentBlock[] {
+function saidOf(
+	fresh: readonly Message[],
+	all: readonly Message[],
+	own: string,
+	replay: Replay | undefined,
+): ContentBlock[] {
 	const from = fresh.findLastIndex(({ role }) => role === "assistant" || role === "toolResult") + 1;
-	const record = fresh
-		.slice(0, from)
-		.flatMap((message) => {
-			if (message.role === "assistant" && message.responseId === own) return [];
-			const text = wordsIn(message);
-			return text === "" || (message.role !== "user" && message.role !== "assistant")
-				? []
-				: [`${message.role === "user" ? "Person" : "Assistant"}: ${text}`];
-		})
-		.join("\n\n");
+	const record =
+		replay?.history === "off"
+			? ""
+			: fresh
+					.slice(0, from)
+					.flatMap((message) => {
+						if (message.role === "assistant" && message.responseId === own) return [];
+						const text = wordsIn(message);
+						return text === "" || (message.role !== "user" && message.role !== "assistant")
+							? []
+							: [`${message.role === "user" ? "Person" : "Assistant"}: ${text}`];
+					})
+					.join("\n\n");
 	const said = fresh.slice(from).filter(({ role }) => role === "user");
 	const content = said.flatMap(blocksOf);
 	if (content.length === 0) {
 		const last = all.findLast(({ role }) => role === "user");
 		content.push(
 			...(last === undefined || all.at(-1)?.role === "toolResult"
-				? [{ type: "text" as const, text: "You were interrupted. Go on with what you were doing." }]
+				? [
+						{
+							type: "text" as const,
+							text:
+								replay?.interruption === false
+									? "Go on with what you were doing."
+									: "You were interrupted. Go on with what you were doing.",
+						},
+					]
 				: blocksOf(last)),
 		);
 	}
-	return record === ""
-		? content
-		: [
-				{
-					type: "text",
-					text: `<conversation_so_far>\n${endOf(record, HISTORY_MAX)}\n</conversation_so_far>`,
-				},
-				...content,
-			];
+	if (record === "" || replay?.history === "off") return content;
+	return [
+		{
+			type: "text",
+			text: `<conversation_so_far>\n${endOf(record, HISTORY_MAX)}\n</conversation_so_far>`,
+		},
+		...content,
+	];
 }
 
 function wordsIn(message: Message): string {
