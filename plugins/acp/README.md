@@ -34,6 +34,15 @@ Claude Code and Codex need `npm`: adding them fetches a small adapter for each (
 
 See [Develop](../../README.md#develop) for setup.
 
+This plugin has runtime dependencies (`@agentclientprotocol/sdk`, `zod`). The monorepo hoists them to the
+repository root, but a plugin folder source must be self-contained, so before installing the folder into a
+running Pi, give the plugin its own runtime `node_modules` (gitignored; a git-tag install does this for you):
+
+```sh
+cd plugins/acp
+npm install --omit=dev --ignore-scripts --no-workspaces --no-audit --no-fund
+```
+
 | Path                                                            | What it holds                                                                   |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `plugin.ts`, `contract.ts`, `server.ts`, `worker.ts`, `web.tsx` | Pi Roam plugin entrypoints                                                      |
