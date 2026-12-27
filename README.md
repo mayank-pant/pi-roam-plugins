@@ -7,6 +7,7 @@ Mayank Pant's Pi Roam plugins monorepo. One development setup, each plugin publi
 | Plugin | Pi name (catalog ID) | npm package | Install (pinned release) |
 |---|---|---|---|
 | Worktrees | mayank.worktrees | @mayank-pant/pi-roam-worktrees | `pi-roam plugin install git:github.com/mayank-pant/pi-roam-plugins@worktrees-v0.1.1` |
+| Web access | mayank.web-access | @mayank-pant/pi-roam-web-access | `pi-roam plugin install git:github.com/mayank-pant/pi-roam-plugins@web-access-v0.1.0` |
 
 Each plugin lives in `plugins/<short>/` and is self-contained (runtime files, plugin.json, package.json, README, CHANGELOG, LICENSE). Shared dev tooling lives at the repository root.
 
