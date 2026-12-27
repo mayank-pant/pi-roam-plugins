@@ -1,4 +1,6 @@
 import {
+	arr,
+	EpochMs,
 	eq,
 	evolveTable,
 	type FacetHost,
@@ -11,11 +13,12 @@ import {
 	type PiRoamPrincipal,
 	queries,
 	query,
+	type Static,
 	str,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelId, ModelInfo } from "@earendil-works/pi-roam/v1/providers";
 import { ModelRows, modelRows } from "@earendil-works/pi-roam/v1/server/providers";
-import type { AgentName } from "../acp/types.ts";
+import { AgentName } from "../acp/types.ts";
 import { acpPlugin } from "../plugin.ts";
 import { AgentSetup, ALLOW_ALL, CodingAgentId } from "./contract.ts";
 
@@ -34,22 +37,51 @@ export const AgentStore = acpPlugin.local("agent-store", {
 	},
 });
 
+// The setup's shape as versions 1 and 2 kept it. Their fingerprints are recorded, so they stay frozen here.
+const OldChoice = obj({ value: str(), name: str() });
+const AgentSetupOld = obj({
+	agent: AgentName,
+	models: arr(obj({ value: str(), name: str(), size: opt(num()) })),
+	efforts: arr(OldChoice),
+	modes: arr(OldChoice),
+	mode: str(),
+	askedAt: EpochMs,
+});
+
 const AgentsV1 = acpPlugin.table("agents", {
 	version: 1,
-	columns: { thing: CodingAgentId, setup: json(AgentSetup, { version: 1 }) },
+	columns: { thing: CodingAgentId, setup: json(AgentSetupOld, { version: 1 }) },
 	key: ["thing"],
 });
 
 const OWN_MODES: Readonly<Record<AgentName, string>> = { claude: "auto", codex: "agent", antigravity: "default" };
 
-const Agents = evolveTable(AgentsV1, (t) =>
+const AgentsV2 = evolveTable(AgentsV1, (t) =>
+	t.json(
+		"setup",
+		json(AgentSetupOld, {
+			version: 2,
+			migrate: (old) => {
+				const setup = old as Static<typeof AgentSetupOld>;
+				return (setup.mode === OWN_MODES[setup.agent] ? { ...setup, mode: ALLOW_ALL } : setup) as Static<
+					typeof AgentSetupOld
+				>;
+			},
+		}),
+	),
+);
+
+// Version 3 adds the session extras a person may configure (mcp servers, dirs, flags, replay settings).
+const Agents = evolveTable(AgentsV2, (t) =>
 	t.json(
 		"setup",
 		json(AgentSetup, {
-			version: 2,
-			migrate: (old) => {
-				const setup = old as AgentSetup;
-				return setup.mode === OWN_MODES[setup.agent] ? { ...setup, mode: ALLOW_ALL } : setup;
+			version: 3,
+			migrate: (old, from) => {
+				const setup = old as Static<typeof AgentSetupOld>;
+				// A cell written at version 1 still needs the version 2 mode migration.
+				const migrated = from <= 1 && setup.mode === OWN_MODES[setup.agent] ? { ...setup, mode: ALLOW_ALL } : setup;
+				return migrated as unknown as AgentSetup;
 			},
 		}),
 	),

@@ -30,6 +30,24 @@ Claude Code and Codex need `npm`: adding them fetches a small adapter for each (
 - What you send while an agent works reaches it when its turn is over.
 - Chats made with version 0.1 stay under **ACP Agent (old chats)** and still work.
 
+## What is new in 0.6.0
+
+- **Agent modes**: the mode picker offers the agent's own modes (`default`, `accept-edits`, `auto`, `plan` for
+  Antigravity). `Allow everything` maps to the agent's `auto` mode.
+- **MCP servers and extra directories**: a session can be configured with MCP servers (stdio or HTTP) and extra
+  workspace roots; they are passed in `session/new` and `session/resume`. agy accepts editor-configured MCP servers
+  session-scoped, lazy-loaded and separate from your shared token store.
+- **Prompt extension**: the harness's system prompt is appended through the agent's supported prompt extension
+  (agy advertises `_meta.antigravity.systemPrompt.append`); turn it off per agent with the replay setting.
+- **Flags**: agents without an adapter run with the flags you configure: `--sandbox`, `--process-per-session`,
+  `--disable-telemetry`, `--agent`, `--add-dir`, `--log-file`, and `--settings '{"useG1Credits":true}'` (passed for
+  the session only, never saved into agy's settings file).
+- **Steering**: what you send while the agent works steers its running turn; if the agent refuses, it waits for the
+  turn to end as before.
+- **Sessions**: list, fork and close support, and `available_commands_update` / `current_mode_update` /
+  `session_info_update` updates are read (commands, mode changes and title).
+- **Replay toggles**: per agent, history replay on/off, the interruption nudge, and system-prompt append on/off.
+
 ## Develop
 
 See [Develop](../../README.md#develop) for setup.

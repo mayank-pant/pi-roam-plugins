@@ -17,15 +17,67 @@ const options = (value) => [
 ];
 const asked = new Map();
 let stopped = false;
+let lastNew = null;
+let lastMode = "";
+const MODES = [
+	{ id: "default", name: "Default" },
+	{ id: "accept-edits", name: "Accept edits" },
+	{ id: "auto", name: "Auto" },
+	{ id: "plan", name: "Plan" },
+];
+const modesState = () => ({ currentModeId: lastMode || "default", availableModes: MODES });
 const answers = {
-	initialize: () => ({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } }),
-	"session/new": () => ({ sessionId: "s1", configOptions: options("a") }),
-	"session/resume": () => ({ configOptions: options("b") }),
+	initialize: () => ({
+		protocolVersion: 1,
+		agentCapabilities: {
+			sessionCapabilities: { resume: {}, list: {}, fork: {}, close: {} },
+			promptCapabilities: { image: true, audio: true, embeddedContext: true },
+			mcpCapabilities: { http: true },
+			_meta: { antigravity: { systemPrompt: { append: true } } },
+		},
+		authMethods: [{ id: "oauth-personal", name: "Continue with Google", description: "Log in" }],
+	}),
+	"session/new": (params) => {
+		lastNew = params;
+		return { sessionId: "s1", configOptions: options("a"), modes: modesState() };
+	},
+	"session/resume": () => ({ configOptions: options("b"), modes: modesState() }),
 	"session/set_config_option": ({ value }) => ({ configOptions: options(value) }),
+	"session/set_mode": ({ modeId }) => {
+		lastMode = modeId;
+		return {};
+	},
+	"session/list": () => ({
+		sessions: [
+			{ sessionId: "s1", title: "One", cwd: "/tmp" },
+			{ sessionId: "s0", title: null, cwd: "/tmp" },
+		],
+	}),
+	"session/fork": ({ sessionId }) => ({ sessionId: `${sessionId}-fork` }),
+	"session/close": () => ({}),
 	"session/prompt": async ({ sessionId, prompt }) => {
 		const { text } = prompt[0];
 		stopped = false;
 		if (text === "die") process.exit(1);
+		if (text === "new-params") {
+			const said = JSON.stringify({
+				mcpServers: lastNew?.mcpServers ?? [],
+				additionalDirectories: lastNew?.additionalDirectories ?? [],
+				systemPrompt: lastNew?.systemPrompt ?? null,
+			});
+			update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: said } });
+			return { stopReason: "end_turn" };
+		}
+		if (text === "commands") {
+			update(sessionId, {
+				sessionUpdate: "available_commands_update",
+				availableCommands: [{ name: "usage", description: "Show quota" }],
+			});
+			update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+			update(sessionId, { sessionUpdate: "session_info_update", title: "Named by agent" });
+			update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } });
+			return { stopReason: "end_turn" };
+		}
 		if (text === "work") {
 			const think = { type: "text", text: "Look first." };
 			update(sessionId, { sessionUpdate: "agent_thought_chunk", content: think });

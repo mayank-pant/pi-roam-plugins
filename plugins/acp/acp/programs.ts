@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { AGENT_TITLES, COMMANDS } from "./agents.ts";
-import type { AgentName } from "./types.ts";
+import type { AgentFlags, AgentName } from "./types.ts";
 
 const run = promisify(execFile);
 
@@ -126,7 +126,7 @@ async function adapterDir(adapter: Adapter, dataDir: string, dirs: string): Prom
 	return fetched;
 }
 
-export async function programOf(agent: AgentName, dataDir: string): Promise<Program> {
+export async function programOf(agent: AgentName, dataDir: string, flags?: AgentFlags): Promise<Program> {
 	const { adapter } = AGENTS[agent];
 	const command = COMMANDS[agent];
 	const dirs = await searchPath();
@@ -137,7 +137,29 @@ export async function programOf(agent: AgentName, dataDir: string): Promise<Prog
 		);
 	const env: Record<string, string> = { PATH: dirs };
 	for (const name of KEPT) if (process.env[name] !== undefined) env[name] = process.env[name];
-	if (adapter === undefined) return { file, args: ["acp"], env };
+	if (adapter === undefined) return { file, args: ["acp", ...flagArgs(flags)], env };
 	const dir = await adapterDir(adapter, dataDir, dirs);
 	return { file: process.execPath, args: [path.join(dir, adapter.entry)], env: { ...env, [adapter.points]: file } };
+}
+
+/** The ACP flags an agent without an adapter runs with, from what a person configured. Empty for none. */
+export function flagArgs(flags: AgentFlags | undefined): readonly string[] {
+	if (flags === undefined) return [];
+	const args: string[] = [];
+	if (flags.sandbox === true) args.push("--sandbox");
+	if (flags.processPerSession === true) args.push("--process-per-session");
+	if (flags.disableTelemetry === true) args.push("--disable-telemetry");
+	if (flags.agent !== undefined && flags.agent !== "") args.push("--agent", flags.agent);
+	for (const dir of flags.addDirs ?? []) args.push("--add-dir", dir);
+	if (flags.logFile !== undefined && flags.logFile !== "") args.push("--log-file", flags.logFile);
+	if (flags.settings !== undefined && flags.settings.trim() !== "") {
+		try {
+			const parsed: unknown = JSON.parse(flags.settings);
+			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+		} catch {
+			throw new Error('A settings flag must be a JSON object, like {"useG1Credits":true}.');
+		}
+		args.push("--settings", flags.settings);
+	}
+	return args;
 }

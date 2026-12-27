@@ -8,7 +8,7 @@ Mayank Pant's Pi Roam plugins monorepo. One development setup, each plugin publi
 |---|---|---|---|
 | Worktrees | mayank.worktrees | @mayank-pant/pi-roam-worktrees | `pi-roam plugin install git:github.com/mayank-pant/pi-roam-plugins@worktrees-v0.1.1` |
 | Web access | mayank.web-access | @mayank-pant/pi-roam-web-access | `pi-roam plugin install git:github.com/mayank-pant/pi-roam-plugins@web-access-v0.1.0` |
-| ACP agents | geminixiang.acp | @mayank-pant/pi-roam-acp | `pi-roam plugin install git:github.com/mayank-pant/pi-roam-plugins@acp-v0.5.1` |
+| ACP agents | geminixiang.acp | @mayank-pant/pi-roam-acp | `pi-roam plugin install git:github.com/mayank-pant/pi-roam-plugins@acp-v0.6.0` |
 
 The ACP agents plugin is a fork of [geminixiang/pi-roam-acp](https://github.com/geminixiang/pi-roam-plugins) v0.5.1 (MIT), vendored into this monorepo with local fixes and improvements.
 
